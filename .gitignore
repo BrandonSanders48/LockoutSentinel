@@ -1,0 +1,9 @@
+/dist/
+*.bak
+*.pfx
+*.p12
+*.key
+*.jsonl
+settings.json
+/.vs/
+/.vscode/
