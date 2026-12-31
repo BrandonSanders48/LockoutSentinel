@@ -2,7 +2,7 @@
     [switch]$NoStart,
     [ValidateSet('Normal','Taskbar','Tray')][string]$LaunchMode='Normal'
 )
-$script:appVersion='2.6.1'
+$script:appVersion='2.6.4'
 $script:sourceFile=$PSCommandPath
 $script:startupFolder=[Environment]::GetFolderPath([Environment+SpecialFolder]::Startup,[Environment+SpecialFolderOption]::DoNotVerify)
 $script:startupModes=[ordered]@{ Off='Do not start'; Taskbar='Minimized on taskbar'; Tray='System tray only' }
@@ -697,11 +697,11 @@ $script:state = @{
     NextCheck=[datetime]::MaxValue; Message='Sign in to begin monitoring.'
     ScanError=''; ActionError=''; LastScan=$null; Initial=$true; AuditRows=@()
     NextUpdate=[datetime]::MaxValue; UpdateJob=$null; Release=$null; UpdateBytes=$null
-    UpdateStatus='No release check yet.'
+    UpdateStatus='No release check yet.'; TourSeen=$false
     Options=@{
         OUs=@(); Children=$true; Interval=60; Hours=48; Correlation=15; Threshold=2
         Notify=$true; Sound=$true; Names=$false; LiveAlerts=$true; EventAlerts=$true
-        HealthAlerts=$false; Cooldown=5; MinimizeToTray=$true; StartView='Locked'; AutoUpdates=$true
+        HealthAlerts=$false; Cooldown=5; MinimizeToTray=$true; StartView='Locked'; AutoUpdates=$true; CloseMode='Ask'
     }
     Revision=0; Alerted=@{}; PriorLocks=$null; FailedHosts=$null; NotificationError=''; Units=@(); UnitError=''
 }
@@ -779,7 +779,11 @@ $script:releaseWorker = {
         [pscustomobject]@{ Bytes=$bytes }
     } else {
         $metadata=Read-ReleaseContent "https://api.github.com/repos/$repo/releases/latest" $false
-        [pscustomobject]@{ Release=(Get-ReleasePlan $metadata $repo $version) }
+        [pscustomobject]@{
+            Release=(Get-ReleasePlan $metadata $repo $version)
+            Tag=[string]$metadata.tag_name
+            Notes=([string]$metadata.body).Trim()
+        }
     }
 }
 
@@ -788,13 +792,13 @@ function Start-ReleaseCheck([switch]$Download) {
     if ($s.UpdateJob) { return }
     $plan=if ($Download) { $s.Release }
     if ($Download -and !$plan) { return }
-    $s.NextUpdate=(Get-Date).AddDays(1)
+    if (!$Download) { $s.NextUpdate=(Get-Date).AddHours(6) }
     $s.UpdateStatus=if ($Download) { 'Downloading and verifying LockoutSentinel.exe...' } else { 'Checking GitHub for a stable release...' }
     $ps=[powershell]::Create()
     try {
         $code='param($repo,$version,$plan)' + [Environment]::NewLine + $script:releaseTools.ToString() + [Environment]::NewLine + $script:releaseWorker.ToString()
         [void]$ps.AddScript($code).AddArgument($script:releaseRepo).AddArgument($script:appVersion).AddArgument($plan)
-        $s.UpdateJob=@{ Pipeline=$ps; Handle=$ps.BeginInvoke(); Download=[bool]$Download }
+        $s.UpdateJob=@{ Pipeline=$ps; Handle=$ps.BeginInvoke(); Download=[bool]$Download; Dialog=$script:ui.UpdateDialog }
     } catch {
         $ps.Dispose()
         $s.UpdateStatus=$_.Exception.Message
@@ -815,6 +819,8 @@ function Complete-ReleaseCheck {
         } else {
             $old=$s.Release.Version
             $s.Release=$result[0].Release
+            $s.ReleaseTag=$result[0].Tag
+            $s.ReleaseNotes=$result[0].Notes
             $s.UpdateBytes=$null
             if ($s.Release) {
                 $s.UpdateStatus="Version $($s.Release.Version) is available. Review the release before installing."
@@ -828,6 +834,9 @@ function Complete-ReleaseCheck {
         if (!$job.Download) { $s.Release=$null; $s.UpdateBytes=$null }
     } finally { $job.Pipeline.Dispose() }
     Update-ReleaseControls
+    if ($job.Download -and $s.UpdateBytes -and $job.Dialog -and $job.Dialog -eq $script:ui.UpdateDialog) {
+        Install-Release
+    }
 }
 
 function Test-InstalledBuild {
@@ -884,6 +893,7 @@ function Install-Release {
     if ((Get-AuthenticodeSignature -LiteralPath $target).Status -eq 'NotSigned') {
         $question+=[Environment]::NewLine+[Environment]::NewLine+'This installation is unsigned. The SHA-256 check verifies the GitHub download only. Install only if you trust the repository and release.'
     }
+    $wasBusy=$s.Busy
     $s.Busy=$true
     try {
         if ([Windows.Forms.MessageBox]::Show($u.UpdateDialog.Form,$question,'Install update','YesNo','Warning','Button2') -ne 'Yes') { return }
@@ -892,7 +902,7 @@ function Install-Release {
     } catch {
         $s.UpdateStatus="Installation failed. $($_.Exception.GetBaseException().Message)"
         Update-ReleaseControls
-    } finally { $s.Busy=$false }
+    } finally { $s.Busy=$wasBusy }
 }
 
 function Update-ReleaseControls {
@@ -905,7 +915,11 @@ function Update-ReleaseControls {
     if (!$p) { return }
     $p.Status.Text=$s.UpdateStatus
     $p.Check.Enabled=!$s.UpdateJob
-    $p.Install.Text=if ($s.UpdateBytes) { 'Install and restart' } else { 'Download update' }
+    $p.Heading.Text=if ($s.ReleaseTag) { "Changelog   /   $($s.ReleaseTag)" } else { 'Changelog' }
+    $p.Notes.Text=if ($s.ReleaseNotes) { $s.ReleaseNotes -replace '\r?\n', [Environment]::NewLine }
+        elseif ($s.ReleaseTag) { 'No release notes were published for this version.' }
+        else { 'Release notes will appear after a successful check.' }
+    $p.Install.Text=if ($s.UpdateBytes) { 'Install and restart' } else { 'Update now' }
     $p.Install.Enabled=$s.Release -and !$s.UpdateJob -and (Test-InstalledBuild)
 }
 
@@ -914,7 +928,7 @@ function Show-Updates {
     $form=[Windows.Forms.Form]::new()
     $u.UpdateDialog=$p=@{Form=$form}
     $form.Text='Lockout Sentinel   /   Updates'
-    $form.ClientSize=[Drawing.Size]::new(590,322)
+    $form.ClientSize=[Drawing.Size]::new(590,492)
     $form.StartPosition='CenterParent'; $form.FormBorderStyle='FixedDialog'
     $form.MaximizeBox=$form.MinimizeBox=$form.ShowInTaskbar=$false
     $form.BackColor='White'; $form.Font=$u.Form.Font; $form.Icon=$u.Form.Icon
@@ -924,20 +938,25 @@ function Show-Updates {
     [void](New-Text $form $script:releaseRepo 22 82 545 34 11 $c.Ink Bold)
     $p.Status=New-Text $form '' 22 117 545 75 10 $c.Ink
     $note=if (!(Test-InstalledBuild)) { 'Run LockoutSentinel.exe to install updates. Source files stay unchanged.' }
-        elseif ($script:state.Options.AutoUpdates) { 'Checking automatically on startup and daily. Installation requires confirmation.' }
+        elseif ($script:state.Options.AutoUpdates) { 'Checking on startup and every six hours. Installation requires confirmation.' }
         else { 'Automatic checks are off. Enable them in Settings under Monitoring.' }
     [void](New-Text $form $note 22 195 545 48 9 $c.Slate)
-    $p.Check=New-ControlButton $form 'Check now' 22 260 126 { Start-ReleaseCheck }
-    [void](New-ControlButton $form 'View releases' 158 260 142 {
+    $p.Heading=New-Text $form 'Changelog' 22 245 545 28 11 $c.Ink Bold
+    $p.Notes=[Windows.Forms.TextBox]::new()
+    $p.Notes.SetBounds(22,275,545,145)
+    $p.Notes.Multiline=$true; $p.Notes.ReadOnly=$true; $p.Notes.ScrollBars='Vertical'
+    $form.Controls.Add($p.Notes)
+    $p.Check=New-ControlButton $form 'Check now' 22 438 126 { Start-ReleaseCheck }
+    [void](New-ControlButton $form 'View releases' 158 438 142 {
         try { Start-Process -FilePath "https://github.com/$script:releaseRepo/releases" -ErrorAction Stop }
         catch { $script:ui.UpdateDialog.Status.Text=$_.Exception.Message }
     })
-    $p.Install=New-ControlButton $form 'Download update' 383 260 183 {
+    $p.Install=New-ControlButton $form 'Update now' 383 438 183 {
         if ($script:state.UpdateBytes) { Install-Release } else { Start-ReleaseCheck -Download }
     } $c.Teal White $c.Teal
     Update-ReleaseControls
     try {
-        if ($form.ShowDialog($u.Form) -eq 'OK') { $u.Form.Close() }
+        if ($form.ShowDialog($u.Form) -eq 'OK') { Close-Dashboard }
     } finally { $u.UpdateDialog=$null; $form.Dispose() }
 }
 
@@ -1850,9 +1869,11 @@ $script:ranges=@{
     Threshold=@(2,20); Correlation=@(1,60); Cooldown=@(1,60)
 }
 $script:startViews=[ordered]@{ Locked='AD locks'; Records='Last lockouts'; AD='AD events'; NPS='NPS denials'; Registry='NPS registry'; Servers='Servers' }
+$script:closeModes=[ordered]@{ Ask='Ask each time'; Tray='Stay in tray'; Exit='Close completely' }
 
 function Set-Configuration($Config) {
     $s=$script:state
+    if ($Config.TourSeen -is [bool]) { $s.TourSeen=$Config.TourSeen }
     $s.Servers=@($Config.NpsServers | Where-Object { $_ })
     $s.Ignored=@($Config.IgnoredUsers | Where-Object { $_ })
     $s.Options.OUs=@($Config.OUs | Where-Object { $_ } | Sort-Object -Unique)
@@ -1869,6 +1890,7 @@ function Set-Configuration($Config) {
     }
     if ($Config.StartView -and $script:startViews.Contains([string]$Config.StartView)) { $s.Options.StartView=$Config.StartView }
     if ($Config.StartView -eq 'All') { $s.Options.StartView='AD' }
+    if ($Config.CloseMode -and $script:closeModes.Contains([string]$Config.CloseMode)) { $s.Options.CloseMode=$Config.CloseMode }
 }
 
 function New-PreferenceCheck($Panel,$Key,$Label,$Y,$Checked) {
@@ -1963,6 +1985,8 @@ function Get-PreferenceValues {
         if ($script:state.Options[$name] -is [bool]) { $cfg[$name]=$p[$name].Checked }
     }
     $cfg.StartView=@($script:startViews.Keys)[$p.StartView.SelectedIndex]
+    $cfg.CloseMode=@($script:closeModes.Keys)[$p.CloseMode.SelectedIndex]
+    $cfg.TourSeen=$script:state.TourSeen
     return $cfg
 }
 
@@ -2101,7 +2125,15 @@ function New-SettingsDialog {
     if ($startup.Enabled) { $startup.SelectedItem=$script:startupModes[$p.InitialStartup] }
     $monitor.Controls.Add($startup); $p.Startup=$startup
     New-PreferenceCheck $monitor MinimizeToTray 'When I minimize the dashboard, show only the tray icon' 315 $o.MinimizeToTray
-    New-PreferenceCheck $monitor AutoUpdates 'Check GitHub for updates on startup and daily' 349 $o.AutoUpdates
+    New-PreferenceCheck $monitor AutoUpdates 'Check for updates on startup and every six hours' 349 $o.AutoUpdates
+    $monitor.AutoScroll=$true
+    [void](New-Text $monitor 'When I close the dashboard' 22 382 340 30)
+    $p.CloseMode=[Windows.Forms.ComboBox]::new()
+    $p.CloseMode.AccessibleName='When I close the dashboard'
+    $p.CloseMode.DropDownStyle='DropDownList'; $p.CloseMode.SetBounds(405,382,227,30)
+    foreach ($label in $script:closeModes.Values) { [void]$p.CloseMode.Items.Add($label) }
+    $p.CloseMode.SelectedItem=$script:closeModes[$o.CloseMode]
+    $monitor.Controls.Add($p.CloseMode)
     $startup.Add_SelectedIndexChanged({
         $pref=$script:ui.Prefs
         if ($pref.Startup.SelectedIndex -gt 0) { $pref.MinimizeToTray.Checked=($pref.Startup.SelectedIndex -eq 2) }
@@ -2211,6 +2243,70 @@ function Switch-View($View) {
     if ($View -eq 'Audit') { Read-Audit }
     $script:ui.Search.Clear()
     Update-View
+}
+
+function Update-TourStep {
+    $u=$script:ui; $tour=$u.Tour
+    if (!$tour -or $u.Form.WindowState -eq 'Minimized') { return }
+    $step=$tour.Steps[$tour.Index]
+    $target=$step.Target
+    $point=$u.Form.PointToClient($target.PointToScreen([Drawing.Point]::Empty))
+    $tour.Marker.SetBounds($point.X,($point.Y+$target.Height),$target.Width,4)
+    $tour.Marker.BringToFront()
+    $card=$tour.Card
+    $x=[Math]::Max(8,[Math]::Min($point.X,$u.Form.ClientSize.Width-$card.Width-8))
+    $y=$point.Y+$target.Height+10
+    if ($y+$card.Height -gt $u.Form.ClientSize.Height-8) { $y=$point.Y-$card.Height-8 }
+    $card.Location=[Drawing.Point]::new($x,[Math]::Max(8,$y))
+    $tour.Progress.Text="Dashboard tour   /   $($tour.Index+1) of $($tour.Steps.Count)"
+    $tour.Title.Text=$step.Title
+    $tour.Body.Text=$step.Body
+    $tour.Back.Enabled=$tour.Index -gt 0
+    $tour.Next.Text=if ($tour.Index -eq $tour.Steps.Count-1) { 'Finish' } else { 'Next' }
+    $card.BringToFront()
+}
+
+function Close-DashboardTour {
+    $u=$script:ui
+    $tour=$u.Tour
+    $u.Tour=$null
+    $tour.Card.Dispose(); $tour.Marker.Dispose()
+    [void]$u.TourButton.Focus()
+    if (!$script:state.TourSeen) {
+        $script:state.TourSeen=$true
+        try { Save-SettingValue TourSeen $true } catch { $script:state.ActionError="Could not save tour preference. $($_.Exception.Message)" }
+    }
+}
+
+function Show-DashboardTour {
+    $u=$script:ui; $c=$script:colors
+    $u.TourPending=$false
+    if ($u.Tour) { [void]$u.Tour.Next.Focus(); return }
+    $steps=@(
+        @{Target=$u.SignIn; Title='Connect your domain account'; Body='Use Sign in to start monitoring Active Directory. Once connected, this button becomes Switch user.'}
+        @{Target=$u.Nav.Locked; Title='See who is locked out'; Body='AD locks lists accounts currently reported locked. Double-click a row for details. Last lockouts shows recent incidents, including accounts already unlocked.'}
+        @{Target=$u.Search; Title='Trace a lockout'; Body='Search filters the current view. To investigate an account, open AD events or NPS denials and enter the account name here.'}
+        @{Target=$u.Nav.Temporary; Title='Follow a temporary unlock'; Body='If you start a 30-minute unlock, Temporary shows its remaining time and lets you cancel future checks. Audit records account actions.'}
+        @{Target=$u.Nav.Servers; Title='Check monitoring coverage'; Body='Open Servers to see which hosts responded. Double-click a failed check to read its message before interpreting an empty lockout list.'}
+        @{Target=$u.Settings; Title='Choose what to monitor'; Body='In Settings, choose organizational units, add NPS servers, and configure notifications. Monitoring also controls what happens when you close the dashboard.'}
+        @{Target=$u.Updates; Title='Review updates'; Body='Open Updates for release notes and the update button. To revisit these steps later, select Take a tour at the bottom of the dashboard.'}
+    )
+    $marker=New-Box $u.Form 0 0 1 4 $c.Teal
+    $card=New-Box $u.Form 0 0 418 204 White
+    $card.BorderStyle='FixedSingle'
+    $u.Tour=$tour=@{Index=0; Steps=$steps; Card=$card; Marker=$marker}
+    $tour.Progress=New-Text $card '' 16 9 385 23 9 $c.Teal Bold
+    $tour.Title=New-Text $card '' 16 34 385 34 14 $c.Ink Bold
+    $tour.Body=New-Text $card '' 16 70 384 76 10 $c.Ink
+    [void](New-ControlButton $card 'Skip tour' 14 152 100 { Close-DashboardTour })
+    $tour.Back=New-ControlButton $card 'Back' 212 152 83 { $script:ui.Tour.Index--; Update-TourStep }
+    $tour.Next=New-ControlButton $card 'Next' 304 152 97 {
+        $t=$script:ui.Tour
+        if ($t.Index -eq $t.Steps.Count-1) { Close-DashboardTour }
+        else { $t.Index++; Update-TourStep }
+    } $c.Teal White $c.Teal
+    Update-TourStep
+    [void]$tour.Next.Focus()
 }
 
 function New-Dashboard {
@@ -2347,11 +2443,71 @@ function New-Dashboard {
         Update-View
     } $c.Red White $c.Red
     foreach ($btn in @($u.Temp,$u.Unlock,$u.Cancel)) { $btn.Anchor='Top,Right' }
-    $u.Status=New-Text $form '' 24 669 894 36 9 $c.Slate
+    $u.Status=New-Text $form '' 24 669 760 36 9 $c.Slate
     $u.Status.Anchor='Bottom,Left,Right'
     $u.Checked=New-Text $form '' 928 669 200 36 9 $c.Slate Bold
     $u.Checked.Anchor='Bottom,Right'; $u.Checked.TextAlign='MiddleRight'
+    $u.TourButton=New-ControlButton $form 'Take a tour' 800 669 118 { Show-DashboardTour }
+    $u.TourButton.Anchor='Bottom,Right'
+    $form.Add_Resize({ if ($script:ui.Tour) { Update-TourStep } })
     Update-View
+}
+
+function Close-Dashboard {
+    $script:ui.ExplicitExit=$true
+    try { $script:ui.Form.Close() } finally { $script:ui.ExplicitExit=$false }
+}
+
+function Show-CloseChoice {
+    $dialog=[Windows.Forms.Form]::new()
+    try {
+        $dialog.Text='Close Lockout Sentinel'
+        $dialog.StartPosition='CenterParent'; $dialog.FormBorderStyle='FixedDialog'
+        $dialog.MinimizeBox=$dialog.MaximizeBox=$dialog.ShowInTaskbar=$false
+        $dialog.Icon=$script:ui.Form.Icon; $dialog.Font=$script:ui.Form.Font
+        $dialog.ClientSize=[Drawing.Size]::new(450,166)
+        [void](New-Text $dialog 'Keep monitoring in the system tray, or close Lockout Sentinel and stop monitoring?' 18 12 412 54)
+        $remember=[Windows.Forms.CheckBox]::new()
+        $remember.Text='Remember my choice'; $remember.SetBounds(20,70,285,28)
+        $dialog.Controls.Add($remember)
+        $tray=New-ControlButton $dialog 'Stay in tray' 18 113 192 {}
+        $exit=New-ControlButton $dialog 'Close completely' 224 113 207 {}
+        $tray.DialogResult='Yes'; $exit.DialogResult='No'
+        $result=$dialog.ShowDialog($script:ui.Form)
+        $mode=switch ($result) { 'Yes' { 'Tray' }; 'No' { 'Exit' }; default { 'Cancel' } }
+        return @{Mode=$mode; Remember=$remember.Checked}
+    } finally { $dialog.Dispose() }
+}
+
+function Save-SettingValue($Name,$Value) {
+    $s=$script:state
+    $config=if ([IO.File]::Exists($s.Settings)) {
+        [IO.File]::ReadAllText($s.Settings) | ConvertFrom-Json -ErrorAction Stop
+    } else { [pscustomobject]@{} }
+    $config | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($s.Settings))
+    $temp=$s.Settings+'.'+[guid]::NewGuid()+'.tmp'
+    try {
+        [IO.File]::WriteAllText($temp,($config | ConvertTo-Json -Depth 4),[Text.Encoding]::UTF8)
+        if ([IO.File]::Exists($s.Settings)) { [IO.File]::Replace($temp,$s.Settings,[NullString]::Value) }
+        else { [IO.File]::Move($temp,$s.Settings) }
+    } finally { if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) } }
+}
+
+function Resolve-DashboardClose($Closing) {
+    if ($script:ui.ExplicitExit -or $Closing.CloseReason -ne 'UserClosing') { return }
+    $mode=$script:state.Options.CloseMode
+    if ($mode -eq 'Ask') {
+        $choice=Show-CloseChoice
+        $mode=$choice.Mode
+        if ($mode -ne 'Cancel' -and $choice.Remember) {
+            try { Save-SettingValue CloseMode $mode; $script:state.Options.CloseMode=$mode } catch {
+                [void][Windows.Forms.MessageBox]::Show($script:ui.Form,$_.Exception.Message,'Could not remember close preference')
+            }
+        }
+    }
+    if ($mode -ne 'Exit') { $Closing.Cancel=$true }
+    if ($mode -eq 'Tray') { $script:ui.Form.Hide() }
 }
 
 function Show-Dashboard {
@@ -2409,6 +2565,12 @@ function Start-Dashboard {
     # Keep a single fixed timer throughout the WinForms message loop.
     $u.Timer.Interval=250
     $u.Timer.Add_Tick({ Invoke-Tick })
+    $u.Timer.Add_Tick({
+        $ui=$script:ui
+        if ($ui.TourPending -and $ui.Form.Visible -and $ui.Form.ContainsFocus -and $ui.Form.WindowState -ne 'Minimized') {
+            Show-DashboardTour
+        }
+    })
     $u.Tray=[Windows.Forms.NotifyIcon]::new()
     $u.Tray.Icon=$u.Form.Icon
     $u.Tray.Text='Lockout Sentinel'
@@ -2418,17 +2580,20 @@ function Start-Dashboard {
     $updates=$u.Tray.ContextMenuStrip.Items.Add('Updates')
     $updates.Add_Click({ Show-Dashboard; if ($script:ui.Form.Enabled) { Show-Updates } })
     $quit=$u.Tray.ContextMenuStrip.Items.Add('Exit')
-    $quit.Add_Click({ $script:ui.Form.Close() })
+    $quit.Add_Click({ Close-Dashboard })
     $u.Tray.Add_DoubleClick({ Show-Dashboard })
     $u.Tray.Visible=$true
     Initialize-WindowMode $script:LaunchMode
     $u.Form.Add_Shown({
         $script:ui.Timer.Start()
-        $script:state.NextUpdate=(Get-Date).AddSeconds(6)
+        if ($script:state.Options.AutoUpdates) { Start-ReleaseCheck }
         Start-InitialSignIn ([LockoutSentinelCredentialStore]::Read($script:state.Target))
+        $script:ui.TourPending=!$script:state.TourSeen -and !$script:ui.Tour
     })
     $u.Form.Add_FormClosing({
         param($sender,$closing)
+        Resolve-DashboardClose $closing
+        if ($closing.Cancel) { return }
         if ($script:state.Jobs.Action) {
             $closing.Cancel=$true
             $script:state.Message='Wait for the current account operation before exiting.'

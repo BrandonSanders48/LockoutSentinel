@@ -13,7 +13,7 @@ function Assert-Rejected($Operation,$Pattern) {
     Assert-Update ($message -match $Pattern) "Rejected $Pattern"
 }
 function New-SampleRelease {
-    @{ tag_name='v2.10.0'; prerelease=$false; draft=$false; assets=@(@{
+    @{ tag_name='v2.10.0'; body='Improved monitoring.'; prerelease=$false; draft=$false; assets=@(@{
         name='LockoutSentinel.exe'; state='uploaded'; size=3
         browser_download_url="https://github.com/$script:releaseRepo/releases/download/v2.10.0/LockoutSentinel.exe"
         digest='sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'
@@ -61,14 +61,21 @@ Start-ReleaseCheck
 [void]$state.UpdateJob.Handle.AsyncWaitHandle.WaitOne(5000)
 Complete-ReleaseCheck
 Assert-Update ($state.Release.Version -eq '2.10.0' -and !$state.UpdateBytes) "Check without downloading. $($state.UpdateStatus)"
+Assert-Update ($state.ReleaseTag -eq 'v2.10.0' -and $state.ReleaseNotes -eq 'Improved monitoring.') 'Show the latest release changelog'
+Assert-Update ($state.NextUpdate -gt (Get-Date).AddHours(5.9) -and $state.NextUpdate -le (Get-Date).AddHours(6)) 'Schedule next automatic check in six hours'
 Start-ReleaseCheck -Download
 [void]$state.UpdateJob.Handle.AsyncWaitHandle.WaitOne(5000)
 Complete-ReleaseCheck
 Assert-Update ($state.UpdateBytes.Length -eq 3 -and $state.UpdateStatus -match 'matches') 'Background verification'
 function Test-InstalledBuild { $true }
 $state.Active['demo']=@{}
-Install-Release
+$script:ui.UpdateDialog=@{Status=@{}; Heading=@{}; Notes=@{}; Check=@{}; Install=@{}}
+Start-ReleaseCheck -Download
+[void]$state.UpdateJob.Handle.AsyncWaitHandle.WaitOne(5000)
+Complete-ReleaseCheck
+Assert-Update ($ui.UpdateDialog.Notes.Text -eq 'Improved monitoring.') 'Display changelog in the update dialog'
 Assert-Update ($state.UpdateStatus -match 'temporary unlocks') 'Defer restart with temporary unlocks'
+$script:ui.UpdateDialog=$null
 $state.Active.Clear()
 $state.Jobs.Action=@{}
 Install-Release

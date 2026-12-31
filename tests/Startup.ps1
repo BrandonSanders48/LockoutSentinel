@@ -34,3 +34,71 @@ foreach($mode in @('Normal','Taskbar','Tray','Missing')){
     }finally{$ui.Form.Dispose()}
 }
 '4 startup modes passed'
+
+$state.Settings=Join-Path $env:TEMP ("LockoutSentinel-tour-"+[guid]::NewGuid()+".json")
+try {
+    New-Dashboard
+    $ui.Form.Show()
+    Show-DashboardTour
+    if ($ui.Tour.Back.Enabled -or $ui.Tour.Index -ne 0) { throw 'Tour should begin on its first step' }
+    $ui.Tour.Next.PerformClick()
+    $ui.Tour.Back.PerformClick()
+    if ($ui.Tour.Index -ne 0) { throw 'Back should return to the previous step' }
+    for ($i=0;$i -lt $ui.Tour.Steps.Count;$i++) {
+        if ($ui.Tour.Index -ne $i -or !$ui.Form.ClientRectangle.Contains($ui.Tour.Card.Bounds)) { throw 'Tour navigation or positioning failed' }
+        $ui.Tour.Next.PerformClick()
+        if (!$ui.Tour) { break }
+    }
+    $saved=Get-Content -Raw -LiteralPath $state.Settings | ConvertFrom-Json
+    if ($ui.Tour -or !$saved.TourSeen) { throw 'Finish should dismiss and remember the walkthrough' }
+    $state.TourSeen=$false
+    Set-Configuration $saved
+    if (!$state.TourSeen) { throw 'Next launch should remember the tour' }
+    $ui.TourButton.PerformClick()
+    if (!$ui.Tour -or $ui.Tour.Index -ne 0) { throw 'Replay should start at the beginning' }
+    ($ui.Tour.Card.Controls | Where-Object Text -eq 'Skip tour').PerformClick()
+    if ($ui.Tour) { throw 'Skip should dismiss the tour' }
+    'Walkthrough navigation, completion, persistence and replay passed'
+} finally {
+    $ui.Form.Dispose()
+    [IO.File]::Delete($state.Settings)
+}
+
+$state.Settings=Join-Path $env:TEMP ("LockoutSentinel-close-"+[guid]::NewGuid()+".json")
+$ui.Form=[Windows.Forms.Form]::new()
+$ui.Form.Add_FormClosing({param($sender,$eventArgs) Resolve-DashboardClose $eventArgs})
+function Show-CloseChoice { $script:prompts++; return $script:choice }
+$script:prompts=0
+try {
+    '{"Interval":120}' | Set-Content -LiteralPath $state.Settings
+    $ui.Form.Show()
+    $script:choice=@{Mode='Cancel';Remember=$true}
+    $ui.Form.Close()
+    if (!$ui.Form.Visible -or $state.Options.CloseMode -ne 'Ask') { throw 'Dismiss must leave the window open' }
+    $script:choice=@{Mode='Tray';Remember=$false}
+    $ui.Form.Close()
+    if ($ui.Form.Visible -or $ui.Form.IsDisposed -or $state.Options.CloseMode -ne 'Ask') { throw 'One-time tray choice failed' }
+    Show-Dashboard
+    $script:choice.Remember=$true
+    $ui.Form.Close()
+    $saved=Get-Content -Raw -LiteralPath $state.Settings | ConvertFrom-Json
+    if ($saved.CloseMode -ne 'Tray' -or $saved.Interval -ne 120) { throw 'Close choice must preserve existing settings' }
+    $state.Options.CloseMode='Ask'
+    Set-Configuration $saved
+    Show-Dashboard
+    $ui.Form.Close()
+    if ($ui.Form.Visible -or $script:prompts -ne 3) { throw 'Remembered tray choice failed' }
+    Close-Dashboard
+    if (!$ui.Form.IsDisposed -or $script:prompts -ne 3) { throw 'Explicit exit must close a tray-resident app' }
+    $ui.Form=[Windows.Forms.Form]::new()
+    $ui.Form.Add_FormClosing({param($sender,$eventArgs) Resolve-DashboardClose $eventArgs})
+    $state.Options.CloseMode='Ask'
+    $script:choice.Mode='Exit'
+    $ui.Form.Show()
+    $ui.Form.Close()
+    if (!$ui.Form.IsDisposed -or $state.Options.CloseMode -ne 'Exit') { throw 'Remembered exit failed' }
+    'Dashboard close choices passed'
+} finally {
+    $ui.Form.Dispose()
+    [IO.File]::Delete($state.Settings)
+}

@@ -1,4 +1,4 @@
-﻿# Lockout Sentinel 2.6.1
+﻿# Lockout Sentinel 2.6.4
 
 A Windows PowerShell 5.1 desktop dashboard for Active Directory administrators investigating account lockouts. It reads domain controller and Network Policy Server (NPS) Security logs, checks all discovered domain controllers for currently locked users, and supports supervised unlocks.
 
@@ -8,7 +8,9 @@ A Windows PowerShell 5.1 desktop dashboard for Active Directory administrators i
 
 Use Windows PowerShell 5.1 with the RSAT Active Directory module installed. The workstation needs AD connectivity and Remote Event Log access over RPC to the monitored hosts. Use a delegated account with permission to read the relevant accounts and Security logs. Unlocking requires separate rights on the target accounts. Domain Admin is unnecessary.
 
-Run `dist\LockoutSentinel.exe` or start the source under your organization's script execution policy.
+Double-click `LockoutSentinelSetup.exe`, choose **Install**, then open **Lockout Sentinel** from Start. Setup installs for your Windows account under `%LOCALAPPDATA%\Programs\Lockout Sentinel`. You can remove it from **Settings > Apps > Installed apps**. The RSAT Active Directory module is a separate prerequisite.
+
+For portable use, run `dist\LockoutSentinel.exe`. To run the source under your organization's script execution policy, use Windows PowerShell.
 
 ```powershell
 powershell.exe -NoProfile -STA -File .\LockoutSentinel.ps1
@@ -17,7 +19,9 @@ powershell.exe -NoProfile -STA -File .\LockoutSentinel.ps1
 1. Sign in using your domain account. Once AD accepts the credential, the app saves it in Windows Credential Manager under the existing target `LockoutSentinel.DomainAdmin`. Use **Switch user** to change it, or remove the entry in Credential Manager after exiting.
 2. In **Settings**, enter NPS DNS names and ignored sAMAccountNames, one per line. The repeat window defaults to 15 minutes and supports 5 to 60 minutes. Existing lists in `%APPDATA%\LockoutSentinel\settings.json` are retained.
 3. Check **Servers** for failed or limited reads. Double-click a row for the full message. A successful read only confirms log access. Verify that the relevant auditing is enabled on the hosts.
-4. Minimize to continue monitoring. Click the taskbar button or double-click the tray shield to restore the dashboard. Close the window or choose **Exit** to end monitoring.
+4. When you close the dashboard, choose **Stay in tray** to keep monitoring or **Close completely** to quit. Select **Remember my choice** to use the same action next time. Change it under **Settings > Monitoring > When I close the dashboard**. Double-click the tray shield to reopen the dashboard, or choose **Exit** from its menu to quit.
+
+On your first visit to the dashboard, a short walkthrough highlights the controls as you go. Use **Next** and **Back** to explore or **Skip tour** to dismiss it. Select **Take a tour** at the bottom of the dashboard to replay it anytime.
 
 ### Start with Windows
 
@@ -89,9 +93,9 @@ Select one or more current accounts or history rows and confirm the account name
 
 ## GitHub updates
 
-The desktop app checks [BrandonSanders48/LockoutSentinel](https://github.com/BrandonSanders48/LockoutSentinel/releases) on startup and daily while running. Turn automatic checks off under **Settings > Monitoring**. The **Updates** button and tray menu let you check manually. No GitHub account or token is needed for public releases. The release worker receives no AD credentials or lockout data.
+The desktop app checks [BrandonSanders48/LockoutSentinel](https://github.com/BrandonSanders48/LockoutSentinel/releases) on startup and every six hours while running. Turn automatic checks off under **Settings > Monitoring**. The **Updates** button and tray menu let you check manually. No GitHub account or token is needed for public releases. The release worker receives no AD credentials or lockout data.
 
-Open **Updates**, review the release, select **Download update**, then **Install and restart**. Installation waits for your confirmation and is blocked during account operations, unlock verification and temporary unlock timers. Keep the name `LockoutSentinel.exe` and run it in a directory where your Windows account can write files. The PowerShell source can check for updates, but it does not replace scripts or the PowerShell host.
+Open **Updates** to read the latest stable release changelog. When a newer version is available, select **Update now**. The app downloads and verifies the executable, then asks you to confirm the restart. Installation waits for your confirmation and is blocked during account operations, unlock verification and temporary unlock timers. Keep the name `LockoutSentinel.exe` and run it in a directory where your Windows account can write files. The PowerShell source can check for updates, but it does not replace scripts or the PowerShell host.
 
 The app checks the asset size (up to 32 MiB), GitHub SHA-256 digest, product name and embedded version. A signed installation also requires a valid update with the same signing certificate. A matching checksum alone cannot authenticate a publisher if the repository is compromised. Review unsigned releases carefully.
 
@@ -100,11 +104,13 @@ During installation the previous executable is renamed to a dated `.exe.bak` bes
 ### Publishing a release
 
 1. Use the public repository `BrandonSanders48/LockoutSentinel`. The update source is fixed in `$script:releaseRepo` near the top of the source.
-2. For a new version, increment `$script:appVersion` in `LockoutSentinel.ps1` using three numbers such as `2.6.1`. Run the offline checks and build below. The build uses this number for the executable version.
+2. For a new version, increment `$script:appVersion` in `LockoutSentinel.ps1` using three numbers such as `2.6.4`. Run the offline checks and build below. The build uses this number for the executable version.
 3. Commit the source, tests and documentation. Leave `dist` and local data out of Git. Sign the finished executable before uploading if you use code signing.
-4. [Create a GitHub release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) with a matching tag such as `v2.6.1`. Attach `dist\LockoutSentinel.exe` as **LockoutSentinel.exe**, publish it as the latest stable release and verify the download. Drafts, prereleases and source archives do not trigger an update.
+4. [Create a GitHub release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository) with a matching tag such as `v2.6.4`. Attach `dist\LockoutSentinel.exe` as **LockoutSentinel.exe**, publish it as the latest stable release and verify the download. Drafts, prereleases and source archives do not trigger an update.
 
 Versions before 2.6.0 need a one-time manual upgrade. Each later release must be newer than the installed version. An unpublished or private repository cannot supply updates through the public endpoint.
+
+For first-time installs, also attach `dist\LockoutSentinelSetup.exe` to the release. Build the installer after signing the app if you use code signing, then sign the installer itself.
 
 ## Offline checks and build
 
@@ -120,5 +126,7 @@ Run from Windows PowerShell 5.1. Tests use synthetic events, mocked directory op
 Install-Module ps2exe -Scope CurrentUser  # Once, if needed
 .\build.ps1
 ```
+
+To package the built executable, open `installer.iss` in Inno Setup 6 and choose **Build > Compile**, or run `ISCC.exe installer.iss` from the repository root with the compiler on your PATH. The installer takes its version from `dist\LockoutSentinel.exe` and writes `dist\LockoutSentinelSetup.exe`.
 
 Keep `LockoutSentinel.ico` beside the source when running or building from PowerShell. The build embeds the green shield icon, validates PowerShell syntax and packages the script as a standalone GUI executable in `dist`. RSAT remains a runtime dependency. Sign the executable with your organization's code-signing certificate before broad deployment. Verify log reads, NPS matching, permissions and one supervised unlock with a designated test account before operational use.
