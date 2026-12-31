@@ -13,6 +13,7 @@ $state.Pdc='dc01.demo.test'
 $state.Controllers=@($state.Pdc)
 $state.Domain='demo.test'
 $state.Settings=Join-Path $env:TEMP ("LockoutSentinel-{0}.json" -f [guid]::NewGuid())
+$script:startupFolder=$state.Settings+'.startup'
 $state.Units=@(
     [pscustomobject]@{DN='OU=Finance,DC=demo,DC=test';Path='demo.test/Finance'}
     [pscustomobject]@{DN='OU=East,OU=Finance,DC=demo,DC=test';Path='demo.test/Finance/East'}
@@ -50,6 +51,7 @@ try {
     Assert-Pref ($p.Hours.Value -eq 48 -and $p.Hours.Maximum -eq 48) 'Default to the full 48-hour event window'
     Assert-Pref ($p.List.Items.Count -eq 3 -and $p.All.Checked) 'Populate OU picker'
     Assert-Pref ($p.StartView.Text -eq 'AD locks') 'Default startup view is selected'
+    Assert-Pref ($p.Startup.Enabled -and $p.Startup.SelectedItem -eq 'Do not start') 'Windows startup defaults to off'
     $canvas=[Windows.Forms.Panel]::new()
     $canvas.Size=$dialog.ClientSize; $canvas.BackColor=$dialog.BackColor
     foreach ($ctrl in @($dialog.Controls)) { $canvas.Controls.Add($ctrl) }
@@ -70,11 +72,28 @@ try {
             [Windows.Forms.Application]::DoEvents()
             $bmp=[Drawing.Bitmap]::new($canvas.Width,$canvas.Height)
             $canvas.DrawToBitmap($bmp,$canvas.ClientRectangle)
+            # DrawToBitmap omits the selected text in native drop-down controls.
+            if ($n -eq 0) {
+                $graphics=[Drawing.Graphics]::FromImage($bmp)
+                try {
+                    foreach ($combo in @($p.StartView,$p.Startup)) {
+                        $pos=$canvas.PointToClient($combo.PointToScreen([Drawing.Point]::Empty))
+                        $rect=[Drawing.Rectangle]::new(($pos.X+2),$pos.Y,($combo.Width-25),$combo.Height)
+                        $graphics.FillRectangle([Drawing.Brushes]::White,($rect.X+1),($rect.Y+2),($rect.Width-1),($rect.Height-4))
+                        $graphics.DrawString($combo.Text,$combo.Font,[Drawing.Brushes]::Black,($rect.X+2),($rect.Y+3))
+                    }
+                } finally { $graphics.Dispose() }
+            }
             $bmp.Save((Join-Path $PreviewFolder "settings-$n.png"),[Drawing.Imaging.ImageFormat]::Png)
             $bmp.Dispose()
         }
     }
     $p.Interval.Value=45; $p.Hours.Value=6; $p.Sound.Checked=$false; $p.StartView.SelectedIndex=1
+    $p.Startup.SelectedIndex=2
+    Assert-Pref $p.MinimizeToTray.Checked 'Tray launch defaults to minimizing to the tray'
+    $p.Startup.SelectedIndex=1
+    Assert-Pref (!$p.MinimizeToTray.Checked) 'Taskbar launch keeps the taskbar button when minimized'
+    Assert-Pref ((Get-StartupMode) -eq 'Off') 'Changing the dropdown without saving leaves startup alone'
     $script:worker={ throw 'An old scan cannot replace new settings' }
     Start-Work Scan (New-Request Scan)
     Save-Preferences
@@ -82,6 +101,19 @@ try {
     Complete-Work Scan
     Assert-Pref (!$state.ScanError -and !$state.Events.Count -and $state.NextScan -le (Get-Date)) 'Discard old in-flight results after saving new scope'
     Assert-Pref ([IO.File]::Exists($state.Settings) -and !$p.Error.Text) "Save configuration $($p.Error.Text)"
+    Assert-Pref ((Get-StartupMode) -eq 'Taskbar') 'Save a taskbar shortcut in an isolated folder'
+    $shell=New-Object -ComObject WScript.Shell
+    $link=$shell.CreateShortcut((Get-StartupLinkPath))
+    Assert-Pref ($link.Arguments.Contains('"' + $script:sourceFile + '" -LaunchMode Taskbar') -and $link.TargetPath -like '*\powershell.exe') 'Quote source paths with spaces and pass the taskbar mode'
+    Set-StartupMode Tray
+    Assert-Pref ((Get-StartupMode) -eq 'Tray' -and [IO.Directory]::GetFiles($script:startupFolder).Length -eq 1) 'Switch to tray mode without creating a duplicate'
+    Set-StartupMode Off
+    Assert-Pref (![IO.File]::Exists((Get-StartupLinkPath))) 'Turning startup off removes the managed shortcut'
+    $link.Description='Another application'
+    $link.Save()
+    $blocked=$false
+    try { Set-StartupMode Off } catch { $blocked=$true }
+    Assert-Pref ($blocked -and [IO.File]::Exists((Get-StartupLinkPath))) 'Leave unrelated shortcuts untouched'
     $cfg=Get-Content -LiteralPath $state.Settings -Raw | ConvertFrom-Json
     Set-Configuration $cfg
     Assert-Pref ($state.Options.OUs.Count -eq 1 -and $state.Options.Hours -eq 6 -and $state.Options.Interval -eq 45 -and !$state.Options.Sound -and $state.Options.StartView -eq 'Records') 'Round trip OU and monitoring preferences'
@@ -145,5 +177,9 @@ try {
     if ($canvas) { $canvas.Dispose() }
     if ($dialog) { $dialog.Dispose() }
     if ($ui.Form) { $ui.Form.Dispose() }
+    if ([IO.Directory]::Exists($script:startupFolder)) {
+        [IO.File]::Delete((Get-StartupLinkPath))
+        [IO.Directory]::Delete($script:startupFolder)
+    }
     if ([IO.File]::Exists($state.Settings)) { [IO.File]::Delete($state.Settings) }
 }

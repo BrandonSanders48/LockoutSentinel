@@ -1342,6 +1342,7 @@ function Complete-Work($Slot) {
             foreach ($item in $s.Events) { $item.State = 'Unknown' }
         } else {
             $s.ActionError = "$Slot failed. $($_.Exception.Message)"
+            if ($slot -eq 'SignIn' -and $script:ui.StartingMinimized) { Show-Dashboard }
             if ($slot -eq 'Action' -and $job.Request.Mode -eq 'Recheck') { Stop-Temporary @($s.Active.Values) 'Check failed' }
         }
     } finally { $job.Pipeline.Dispose() }
@@ -2101,7 +2102,7 @@ function New-SettingsDialog {
     $monitor.Controls.Add($startup); $p.Startup=$startup
     New-PreferenceCheck $monitor MinimizeToTray 'When I minimize the dashboard, show only the tray icon' 315 $o.MinimizeToTray
     New-PreferenceCheck $monitor AutoUpdates 'Check GitHub for updates on startup and daily' 349 $o.AutoUpdates
-    $startup.Add_SelectionChangeCommitted({
+    $startup.Add_SelectedIndexChanged({
         $pref=$script:ui.Prefs
         if ($pref.Startup.SelectedIndex -gt 0) { $pref.MinimizeToTray.Checked=($pref.Startup.SelectedIndex -eq 2) }
     })
@@ -2355,9 +2356,40 @@ function New-Dashboard {
 
 function Show-Dashboard {
     $form=$script:ui.Form
-    $form.WindowState='Normal'
+    # Windows can restore the previous minimized state when a hidden form is shown.
     $form.Show()
+    $form.WindowState='Normal'
+    $script:ui.StartingMinimized=$false
     $form.Activate()
+}
+
+function Initialize-WindowMode([string]$Mode) {
+    $u=$script:ui
+    $u.StartingMinimized=$Mode -in 'Taskbar','Tray'
+    $u.StartInTray=$Mode -eq 'Tray'
+    if ($u.StartingMinimized) { $u.Form.WindowState='Minimized' }
+    $u.Form.Add_Resize({
+        $ui=$script:ui
+        if ($ui.Form.WindowState -ne 'Minimized') {
+            $ui.StartingMinimized=$false
+        } elseif (!$ui.StartingMinimized -and $script:state.Options.MinimizeToTray -and $ui.Form.Visible) {
+            $ui.Form.Hide()
+        }
+    })
+    $u.Form.Add_Shown({
+        if ($script:ui.StartInTray) { $script:ui.Form.Hide() }
+    })
+}
+
+function Start-InitialSignIn($Saved) {
+    if ($Saved -and $Saved[0] -and $Saved[1]) {
+        $cred=[pscredential]::new($Saved[0],(ConvertTo-SecureString $Saved[1] -AsPlainText -Force))
+        $Saved[1]=$null
+        Start-SignIn $cred $false
+    } else {
+        if ($script:ui.StartingMinimized) { Show-Dashboard }
+        Show-CredentialDialog
+    }
 }
 
 function Start-Dashboard {
@@ -2389,16 +2421,11 @@ function Start-Dashboard {
     $quit.Add_Click({ $script:ui.Form.Close() })
     $u.Tray.Add_DoubleClick({ Show-Dashboard })
     $u.Tray.Visible=$true
-    $u.Form.Add_Resize({ if ($script:state.Options.MinimizeToTray -and $script:ui.Form.WindowState -eq 'Minimized' -and $script:ui.Form.Visible) { $script:ui.Form.Hide() } })
+    Initialize-WindowMode $script:LaunchMode
     $u.Form.Add_Shown({
         $script:ui.Timer.Start()
         $script:state.NextUpdate=(Get-Date).AddSeconds(6)
-        $saved=[LockoutSentinelCredentialStore]::Read($script:state.Target)
-        if ($saved -and $saved[0] -and $saved[1]) {
-            $cred=[pscredential]::new($saved[0],(ConvertTo-SecureString $saved[1] -AsPlainText -Force))
-            $saved[1]=$null
-            Start-SignIn $cred $false
-        } else { Show-CredentialDialog }
+        Start-InitialSignIn ([LockoutSentinelCredentialStore]::Read($script:state.Target))
     })
     $u.Form.Add_FormClosing({
         param($sender,$closing)

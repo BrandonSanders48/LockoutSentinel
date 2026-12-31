@@ -1,4 +1,4 @@
-﻿# Lockout Sentinel 2.6.0
+﻿# Lockout Sentinel 2.6.1
 
 A Windows PowerShell 5.1 desktop dashboard for Active Directory administrators investigating account lockouts. It reads domain controller and Network Policy Server (NPS) Security logs, checks all discovered domain controllers for currently locked users, and supports supervised unlocks.
 
@@ -17,7 +17,15 @@ powershell.exe -NoProfile -STA -File .\LockoutSentinel.ps1
 1. Sign in using your domain account. Once AD accepts the credential, the app saves it in Windows Credential Manager under the existing target `LockoutSentinel.DomainAdmin`. Use **Switch user** to change it, or remove the entry in Credential Manager after exiting.
 2. In **Settings**, enter NPS DNS names and ignored sAMAccountNames, one per line. The repeat window defaults to 15 minutes and supports 5 to 60 minutes. Existing lists in `%APPDATA%\LockoutSentinel\settings.json` are retained.
 3. Check **Servers** for failed or limited reads. Double-click a row for the full message. A successful read only confirms log access. Verify that the relevant auditing is enabled on the hosts.
-4. Minimize to continue monitoring from the system tray. Double-click the shield to restore. Close the window or choose **Exit** to end monitoring.
+4. Minimize to continue monitoring. Click the taskbar button or double-click the tray shield to restore the dashboard. Close the window or choose **Exit** to end monitoring.
+
+### Start with Windows
+
+Open **Settings > Monitoring > At Windows sign-in**, choose **Minimized on taskbar** and select **Save settings**. The dashboard starts minimized the next time you sign in to Windows. Select **System tray only** if you prefer just the shield near the clock. **Do not start** is the default and removes the app's startup shortcut when saved.
+
+Selecting either startup location also sets the default behavior for manual minimization. You can change the checkbox below the dropdown independently. Opening the app manually still opens the dashboard normally. If your saved domain credential is missing or sign-in fails, the dashboard opens so you can sign in.
+
+The app manages a single `Lockout Sentinel.lnk` in the [current user's Startup folder](https://support.microsoft.com/en-us/windows/configure-startup-applications-in-windows-115a420a-0bff-4a6f-90e0-1934c844e473). The shortcut points to the executable or script used to enable startup. It contains no credentials. If you move that file, save **Do not start** and then re-enable startup from the new location.
 
 ## Settings
 
@@ -107,6 +115,7 @@ Run from Windows PowerShell 5.1. Tests use synthetic events, mocked directory op
 .\tests\Preferences.ps1  # Scope, preferences and simulated notification delivery
 .\tests\Parallel.ps1   # Four simultaneous directory reads with simulated DCs
 .\tests\Updates.ps1    # Simulated releases, replacement and rollback
+.\tests\Startup.ps1    # WinForms startup and restore with simulated credentials
 .\tests\Benchmark.ps1  # Simulated delays for six servers and ten accounts
 Install-Module ps2exe -Scope CurrentUser  # Once, if needed
 .\build.ps1
